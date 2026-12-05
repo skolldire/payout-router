@@ -1,0 +1,15 @@
+app:
+  instances:
+    relay: relay
+  aws: {region: us-east-1, endpoint: "https://127.0.0.1:19297", timeout: 15s}
+  queue: payout-router-events
+sql:
+  instances:
+    relay: &local
+      backend: postgres
+      host: postgres
+      port: 5432
+      database: postgres
+      username: payout_relay
+      password: payout-local-relay
+      tls_mode: disable

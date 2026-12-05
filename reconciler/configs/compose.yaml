@@ -1,0 +1,25 @@
+app:
+  instances:
+    reconciler: worker
+  capacity: 16
+  dispatch_timeout: 3s
+  attempt_timeout: 600ms
+  visibility: 2s
+  poll: 75ms
+  lease: 12s
+  review: 8s
+  providers:
+    - {name: psp-a, url: "http://psp-a:8080"}
+    - {name: psp-b, url: "http://psp-b:8080"}
+    - {name: psp-c, url: "http://psp-c:8080"}
+  aws: {region: us-east-1, endpoint: "https://127.0.0.1:19297", timeout: 15s}
+sql:
+  instances:
+    worker: &local
+      backend: postgres
+      host: postgres
+      port: 5432
+      database: postgres
+      username: payout_worker
+      password: payout-local-worker
+      tls_mode: disable

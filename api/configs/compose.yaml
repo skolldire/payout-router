@@ -1,0 +1,16 @@
+app:
+  instances:
+    api: api
+  listen: 0.0.0.0:18080
+  allowed_hosts: [127.0.0.1, localhost]
+  aws: {region: us-east-1, endpoint: "https://127.0.0.1:19297", timeout: 15s}
+sql:
+  instances:
+    api: &local
+      backend: postgres
+      host: postgres
+      port: 5432
+      database: postgres
+      username: payout_api
+      password: payout-local-api
+      tls_mode: disable

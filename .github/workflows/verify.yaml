@@ -1,0 +1,42 @@
+name: Verify
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      chaos:
+        description: Run the seeded 10,000 payout scenario
+        type: boolean
+        default: false
+permissions:
+  contents: read
+env:
+  GOWORK: "off"
+jobs:
+  fast:
+    name: Isolated module builds and race tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: "**/go.sum"
+      - run: make lint test coverage
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+      - run: make vuln
+  integration:
+    name: Cross-module integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: "**/go.sum"
+      - run: make integration
+      - run: make rds-emulator
+      - if: github.event_name == 'workflow_dispatch' && inputs.chaos
+        run: make demo-chaos
+      - if: always()
+        run: make local-down

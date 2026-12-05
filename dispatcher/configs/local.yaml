@@ -1,0 +1,28 @@
+app:
+  instances:
+    dispatcher: worker
+  redis_addr: 127.0.0.1:56379
+  quota_namespace: payout-router-local
+  quota_burst: 256
+  refill: 500us
+  capacity: 16
+  dispatch_timeout: 3s
+  attempt_timeout: 600ms
+  visibility: 2s
+  poll: 75ms
+  lease: 12s
+  providers:
+    - {name: psp-a, url: "http://127.0.0.1:18091"}
+    - {name: psp-b, url: "http://127.0.0.1:18092"}
+    - {name: psp-c, url: "http://127.0.0.1:18093"}
+  aws: {region: us-east-1, endpoint: "https://127.0.0.1:19297", timeout: 15s}
+sql:
+  instances:
+    worker: &local
+      backend: postgres
+      host: 127.0.0.1
+      port: 55432
+      database: postgres
+      username: payout_worker
+      password: payout-local-worker
+      tls_mode: disable

@@ -1,0 +1,155 @@
+# Local application topology and test infrastructure.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: payout-test
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: [postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+  redis:
+    image: redis:7
+    ports: ["127.0.0.1:56379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+  emulator:
+    build:
+      context: .
+      dockerfile: emulator.Dockerfile
+      args:
+        EMULATOR_RELEASE: "${PAYOUT_EMULATOR_RELEASE:-1.0.1046}"
+    user: "${PAYOUT_UID:-1000}:${PAYOUT_GID:-1000}"
+    command: ["--telemetry", "off", "--port", "19297"]
+    environment:
+      HOME: /state
+      EMULATOR_LISTENER_PORT_RANGE: 19298-19302
+    ports:
+      - "127.0.0.1:19297:19297"
+      - "127.0.0.1:19298-19302:19298-19302"
+    volumes:
+      - ../../.demo/emulator:/state
+
+  # The emulator issues a loopback TLS certificate and returns loopback queue URLs.
+  sqs-bootstrap:
+    image: public.ecr.aws/aws-cli/aws-cli:2.43.3
+    user: "${PAYOUT_UID:-1000}:${PAYOUT_GID:-1000}"
+    network_mode: service:emulator
+    depends_on:
+      emulator:
+        condition: service_started
+    environment:
+      PAYOUT_EMULATOR_FILES: /state/.aws/emulator/19297
+    volumes:
+      - .:/repo/deploy/local:ro
+      - ../../.demo/emulator:/state:ro
+    entrypoint: ["/bin/bash", "/repo/deploy/local/bootstrap-sqs.sh"]
+
+  migrate:
+    image: postgres:17
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGDATABASE: postgres
+      PGPASSWORD: payout-test
+    volumes:
+      - .:/setup:ro
+    entrypoint: ["/bin/sh", "/setup/migrate.sh"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  db-bootstrap:
+    image: postgres:17
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      PGPASSWORD: payout-test
+    volumes:
+      - ./roles.sql:/roles.sql:ro
+    entrypoint: ["psql", "-h", "postgres", "-U", "postgres", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-f", "/roles.sql"]
+
+  psp-a: &simulator
+    build: ../../fakepsp
+    image: payout-router-local/fakepsp
+    user: "${PAYOUT_UID:-1000}:${PAYOUT_GID:-1000}"
+    volumes:
+      - ../../.demo:/journals
+    command: ["-provider", "psp-a", "-listen", "0.0.0.0:8080", "-journal", "/journals/psp-a.jsonl"]
+    ports: ["127.0.0.1:18091:8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/audit"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  psp-b:
+    <<: *simulator
+    command: ["-provider", "psp-b", "-listen", "0.0.0.0:8080", "-journal", "/journals/psp-b.jsonl"]
+    ports: ["127.0.0.1:18092:8080"]
+  psp-c:
+    <<: *simulator
+    command: ["-provider", "psp-c", "-listen", "0.0.0.0:8080", "-journal", "/journals/psp-c.jsonl"]
+    ports: ["127.0.0.1:18093:8080"]
+
+  api:
+    build: ../../api
+    ports: ["127.0.0.1:18080:18080"]
+    depends_on:
+      db-bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:18080/ready"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  reconciler:
+    build: ../../reconciler
+    depends_on: &worker-dependencies
+      db-bootstrap:
+        condition: service_completed_successfully
+      psp-a:
+        condition: service_healthy
+      psp-b:
+        condition: service_healthy
+      psp-c:
+        condition: service_healthy
+
+  dispatcher:
+    build: ../../dispatcher
+    depends_on:
+      <<: *worker-dependencies
+      redis:
+        condition: service_healthy
+
+  relay:
+    <<: &sqs-worker
+      user: "${PAYOUT_UID:-1000}:${PAYOUT_GID:-1000}"
+      network_mode: service:emulator
+      depends_on:
+        db-bootstrap:
+          condition: service_completed_successfully
+        sqs-bootstrap:
+          condition: service_completed_successfully
+      environment:
+        AWS_PROFILE: default
+        AWS_REGION: us-east-1
+        AWS_CONFIG_FILE: /dev/null
+        AWS_SHARED_CREDENTIALS_FILE: /state/.aws/emulator/19297/emulator_credentials
+        AWS_CA_BUNDLE: /state/.aws/emulator/19297/ca.pem
+        AWS_EC2_METADATA_DISABLED: "true"
+      volumes:
+        - ../../.demo/emulator:/state:ro
+    build: ../../relay
+
+  consumer:
+    <<: *sqs-worker
+    build: ../../consumer
+
+volumes:
+  postgres-data:

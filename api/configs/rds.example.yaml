@@ -1,0 +1,17 @@
+app:
+  instances:
+    api: api
+  listen: 127.0.0.1:18080
+  allowed_hosts: [127.0.0.1, localhost]
+  rds_iam: true
+  ca_file: /path/to/region-rds-ca-bundle.pem
+  aws: {region: us-east-1, timeout: 15s}
+sql:
+  instances:
+    api: &rds
+      backend: postgres
+      host: replace-with-published-endpoint.us-east-1.rds.amazonaws.com
+      port: 5432
+      database: payouts
+      username: payout_api
+      tls_mode: verify-full

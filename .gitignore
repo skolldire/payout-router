@@ -22,8 +22,7 @@ profile.cov
 # Dependency directories (remove the comment below to include it)
 # vendor/
 
-# Go workspace file
-go.work
+# Generated workspace checksums
 go.work.sum
 
 # env file
@@ -32,3 +31,5 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+/.demo/
