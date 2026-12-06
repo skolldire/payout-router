@@ -1,0 +1,29 @@
+app:
+  instances:
+    dispatcher: worker
+  rds_iam: true
+  ca_file: /path/to/region-rds-ca-bundle.pem
+  redis_addr: redis.internal:6379
+  quota_namespace: payout-router-aws
+  quota_burst: 256
+  refill: 500us
+  capacity: 16
+  dispatch_timeout: 3s
+  attempt_timeout: 600ms
+  visibility: 2s
+  poll: 75ms
+  lease: 12s
+  providers:
+    - {name: psp-a, url: "http://127.0.0.1:18091"}
+    - {name: psp-b, url: "http://127.0.0.1:18092"}
+    - {name: psp-c, url: "http://127.0.0.1:18093"}
+  aws: {region: us-east-1, timeout: 15s}
+sql:
+  instances:
+    worker: &rds
+      backend: postgres
+      host: replace-with-published-endpoint.us-east-1.rds.amazonaws.com
+      port: 5432
+      database: payouts
+      username: payout_worker
+      tls_mode: verify-full

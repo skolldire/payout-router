@@ -1,0 +1,15 @@
+app:
+  instances:
+    consumer: consumer
+  aws: {region: us-east-1, endpoint: "https://127.0.0.1:19297", timeout: 15s}
+  queue: payout-router-events
+sql:
+  instances:
+    consumer:
+      backend: postgres
+      host: 127.0.0.1
+      port: 55432
+      database: postgres
+      username: payout_consumer
+      password: payout-local-consumer
+      tls_mode: disable

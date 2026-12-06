@@ -1,0 +1,16 @@
+app:
+  instances:
+    consumer: consumer
+  rds_iam: true
+  ca_file: /path/to/region-rds-ca-bundle.pem
+  aws: {region: us-east-1, timeout: 15s}
+  queue: payout-router-events
+sql:
+  instances:
+    consumer:
+      backend: postgres
+      host: replace-with-published-endpoint.us-east-1.rds.amazonaws.com
+      port: 5432
+      database: payouts
+      username: payout_consumer
+      tls_mode: verify-full
