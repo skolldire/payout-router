@@ -10,7 +10,7 @@ export GOWORK := off
 export PAYOUT_UID := $(shell id -u)
 export PAYOUT_GID := $(shell id -g)
 
-.PHONY: build lint test coverage vuln local-deps local-state local-init local-down demo integration demo-chaos rds-emulator
+.PHONY: build lint test check-modules coverage vuln local-deps local-state local-init local-down demo integration demo-chaos rds-emulator
 
 build:
 	mkdir -p .demo/bin
@@ -24,11 +24,18 @@ lint:
 test:
 	GO="$(GO)" bash deploy/local/check-isolated.sh $(MODULES)
 
+check-modules:
+	@set -e; for module in $(MODULES); do (cd "$$module" && $(GO) mod tidy -diff && $(GO) mod verify); done
+
 coverage:
 	@set -eo pipefail; profile=$$(mktemp); trap 'rm -f "$$profile"' EXIT; \
-	(cd api && $(GO) test -coverprofile="$$profile" ./internal/app ./internal/domain/...); \
-	(cd api && $(GO) tool cover -func="$$profile") | awk '/total:/ {sub(/%/,"",$$3); print "API and domain coverage",$$3"%"; exit ($$3 + 0 < 80)}'
-	@set -e; for module in dispatcher reconciler; do (cd "$$module" && $(GO) test -cover ./internal/app); done
+	for module in api dispatcher reconciler; do \
+		packages=(./internal/app); \
+		if [[ "$$module" == api ]]; then packages+=(./internal/domain/...); fi; \
+		(cd "$$module" && $(GO) test -coverprofile="$$profile" "$${packages[@]}"); \
+		(cd "$$module" && $(GO) tool cover -func="$$profile") | \
+			awk -v module="$$module" '/^total:/ {sub(/%/,"",$$3); print module, "coverage",$$3"%"; passed=($$3 + 0 >= 80)} END {exit !passed}'; \
+	done
 
 vuln:
 	@set -e; for module in $(MODULES); do (cd "$$module" && govulncheck ./...); done

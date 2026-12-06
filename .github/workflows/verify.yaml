@@ -1,42 +1,90 @@
 name: Verify
+
 on:
   push:
   pull_request:
   workflow_dispatch:
     inputs:
       chaos:
-        description: Run the seeded 10,000 payout scenario
+        description: Run the seeded 10,000-payout simulation
         type: boolean
         default: false
+  schedule:
+    - cron: "23 6 * * 1"
+
 permissions:
   contents: read
+
+concurrency:
+  group: verify-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
 env:
   GOWORK: "off"
+  GOTOOLCHAIN: local
+
 jobs:
-  fast:
-    name: Isolated module builds and race tests
-    runs-on: ubuntu-latest
+  quality:
+    name: Lint, coverage and vulnerability scan
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.27.4"
           cache-dependency-path: "**/go.sum"
-      - run: make lint test coverage
-      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
-      - run: make vuln
+      - name: Check workflow and shell syntax
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          actionlint
+          shellcheck -x deploy/local/*.sh
+      - name: Check formatting, modules and coverage
+        run: make lint check-modules coverage
+      - name: Scan Go dependencies
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          make vuln
+
+  unit:
+    name: Unit and race tests (${{ matrix.module }})
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [api, dispatcher, reconciler, relay, consumer, fakepsp]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: ${{ matrix.module }}/go.sum
+      - name: Build and test from an isolated copy
+        env:
+          MODULE: ${{ matrix.module }}
+        run: make test MODULES="$MODULE"
+
   integration:
-    name: Cross-module integration
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27.4"
-          cache-dependency-path: "**/go.sum"
-      - run: make integration
-      - run: make rds-emulator
-      - if: github.event_name == 'workflow_dispatch' && inputs.chaos
-        run: make demo-chaos
-      - if: always()
-        run: make local-down
+    name: Integration and RDS IAM
+    if: github.event_name != 'schedule'
+    uses: ./.github/workflows/compose-tests.yaml
+    with:
+      suite: integration
+
+  chaos:
+    name: 10,000-payout simulation
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.chaos)
+    uses: ./.github/workflows/compose-tests.yaml
+    with:
+      suite: chaos

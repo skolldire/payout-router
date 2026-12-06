@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Source this file after bootstrapping the official emulator.
 payout_emulator_files="${PAYOUT_EMULATOR_FILES:-$PWD/.demo/emulator/.aws/emulator/19297}"
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE

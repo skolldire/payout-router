@@ -4,6 +4,13 @@
 
 PostgreSQL is the source of truth for acceptance, reserves, provider authorization, results and outgoing events. The app owns the ports. The domain packages use the standard library. SQL, AWS and go-engine types stay inside adapters and composition roots.
 
+## Design decisions
+
+- PostgreSQL owns local monetary state. The PSP supplies evidence of external execution. Keeping these roles explicit lets the system reserve, settle or reverse funds atomically while treating a remote timeout as an uncertain outcome.
+- The authorization transaction commits before the network call. This leaves a durable identity to reconcile if the worker dies. Lease and version fencing protect SQL writes. The provider key and its execution contract protect against late or duplicate remote submissions.
+- go-engine supplies bounded retries, admission, transaction and messaging tools. The application classifies provider evidence and owns the state transitions. The transport, scheduler and deployment shape can change while these rules continue to govern every submission.
+- Outbox publication and inbox application use stable logical identities. This allows recovery across a broker acknowledgement failure without applying the same local effect twice.
+
 ## Transactions and invariants
 
 Writes use `READ COMMITTED` and explicit row ownership. The payout detail query uses a read-only repeatable-read transaction for a coherent view of status, attempts and entries.
@@ -46,3 +53,25 @@ Events use a logical ID derived from tenant, payout and event type. The outbox r
 The demo retains HTTP and inbox records for the lifetime of the dataset and runs no cleanup jobs. Operators may archive acknowledged outbox rows after 30 days for terminal payouts while preserving idempotency and inbox markers; queued, uncertain and parked work must stay recoverable. Historical event replay during dataset retention remains deduplicated. A new dataset has no prior deduplication history, so restore markers with the corresponding payout state before replay. DLQ redrive is an operator action.
 
 Passwords in local YAML are disposable loopback credentials. AWS credentials are supplied by the emulator or standard AWS chain. Runtime logs omit recipient data and credential material. Provider audit data belongs to the loopback simulator. The RDS IAM profile checks the published hostname and trusts the supplied RDS CA with full hostname verification.
+
+
+## Reconciliation after a PostgreSQL restore
+
+A PostgreSQL point-in-time restore gives the service an earlier local state. Payments accepted or executed by a provider, settlement files and SQS deliveries can extend beyond that restore point. A simulated or real PSP must retain its current execution history during the exercise. The demo has no automated restore reconciliation or repair command. [Amazon RDS point-in-time restore](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_PIT.html)
+
+1. **Fence dispatch and preserve evidence.** Pause write intake, workers that submit to PSPs and automatic event replay. Drain or fence old workers and database connections so both databases cannot authorize sends. Preserve the original database and logs where available, the provider's current history and the queue and DLQ contents. Record the restore timestamp and the last possible submission time in UTC.
+2. **Build the affected set from both sides.** Include all open attempts at the restore point plus payouts accepted, submitted or changed between the restore point and the last possible submission. Compare surviving order receipts, attempt records and backups with provider lookups and activity or settlement reports. Include operations that started earlier but completed later, and allow for the provider's reporting lag. Enumerate provider records for the interval as well as local records. Looking up only rows in the restored database misses payouts whose local rows disappeared.
+3. **Match using durable identities.** Prefer the original PSP key or provider payment ID. Confirm the tenant or provider account, amount, currency and beneficiary against surviving evidence. A business reference alone may be ambiguous. Recover the original payout ID, HTTP idempotency binding, receipt, provider binding and payload fingerprint where evidence supports them. In this implementation, the PSP key depends on the payout ID. Recreating a missing order through normal HTTP intake can assign a new payout ID and therefore a new provider key.
+4. **Repair local state according to evidence.** Apply each approved repair once, using a stable identity under the same ledger and event invariants as normal processing. Record the evidence and operator approval. For an order missing locally, reconstruct the original acceptance and reservation from reliable records or hold the case for reviewed accounting repair. Use compensating entries for corrections to existing postings.
+
+   | Provider evidence | Recovery action |
+   | --- | --- |
+   | Confirmed execution | Restore the missing local facts and record one settlement. Prevent dispatch of that order. |
+   | Confirmed definitive rejection with no execution | Record the rejection and reverse an existing reserve once where applicable. |
+   | Authoritative absence with the original send fenced | Consider making the order eligible for dispatch only after recovering its original identity and verifying the provider key and payload. |
+   | Pending, inconclusive absence, unmatched provider record or contradictory evidence | Block dispatch for the affected scope and retain any existing reserve. Escalate to manual review. Keep the wider dispatch freeze if missing evidence prevents identifying all affected orders. |
+
+5. **Reconcile delivery before resuming.** SQS may retain messages from the original database or have already delivered them. Compare existing deliveries and downstream effects with the repaired outbox, inbox and projection. Replay only approved events using their original logical IDs and payloads. Rebuild projections or restore deduplication evidence before reopening consumers where their markers or effects were lost.
+6. **Reopen in stages.** Confirm each affected payout is reconciled or durably quarantined, no unfenced worker can submit, and balances, reserves and settlements agree with provider evidence by tenant and currency. Record the reconciliation checkpoint and approval. Resume with bounded traffic and monitor unresolved payouts, discrepancies and delivery lag.
+
+Exercise this in staging with a restore point before a simulated payment execution. Include a payment whose order is absent from the restored database, an unresolved remote attempt and a message delivered before the restore. The drill passes when the payment is recorded once, unresolved cases remain blocked, and no replay creates a second payment or repeats a downstream effect.

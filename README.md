@@ -2,6 +2,15 @@
 
 A Go reference application that accepts single payouts and atomic batches, routes them across three simulated payment providers, reconciles uncertain results, and maintains a PostgreSQL double-entry ledger. The example never moves real money.
 
+## Architectural decisions for payment systems
+
+- **Commit authorization before sending money.** PostgreSQL atomically accepts the order, reserves funds and stores the HTTP receipt. A separate transaction records the provider key and an attempt in `possibly_sent` before any PSP call. Claims use versions and leases to fence stale workers. A lease expiry makes an attempt recoverable. Permission to submit again depends on provider evidence.
+- **Route on provider evidence.** An unknown or pending result keeps the reserve and goes to the original provider for reconciliation. A retry needs confirmed non-execution and reuses the same provider key. Failover also requires durable evidence that the original provider cannot execute the earlier submission.
+- **Make local effects atomic and delivery replayable.** A result, any ledger resolution and its outbox event commit together. The relay may publish a logical event more than once. The consumer commits its inbox marker and projection together before acknowledging SQS.
+- **Keep payment policy in the application.** go-engine provides transaction, retry, admission and messaging primitives. The application decides what counts as PSP evidence and when funds can be released. The six standalone modules make these responsibilities easy to study. The integrity rules apply equally to a worker or a queue-triggered function.
+
+A point-in-time restore can rewind PostgreSQL while the PSP and SQS retain later activity. **Pause dispatch and reconcile the affected interval before reopening sends.** Use the original provider keys, recover missing orders and idempotency receipts from surviving records, and review unmatched or uncertain payments. The [integrity and recovery ADR](docs/adr/0001-payout-integrity.md#reconciliation-after-a-postgresql-restore) details the evidence to collect, how to repair local state, and the conditions for reopening. The recovery procedure is guidance for a production deployment and requires a staging drill.
+
 ## Standalone modules
 
 | Module | Trigger | Runtime dependencies |
@@ -154,6 +163,14 @@ make demo-chaos
 | Emulator `1.0.1046` | SQS redelivery with a changed broker message ID, one inbox effect, DLQ redrive, and the upstream RDS IAM login/reuse/reconnect check |
 | Vulnerability scan | No vulnerabilities found after upgrading `golang.org/x/text` to `v0.41.0` |
 | Real AWS | Opt-in check provided. It was not run for this delivery. |
+
+## GitHub Actions
+
+[Verify](.github/workflows/verify.yaml) runs on pushes, pull requests and manual runs. It builds and race-tests each Go module from a temporary copy with `GOWORK=off`, checks workflow and shell syntax, verifies Go module files, and scans for known vulnerabilities with `govulncheck`. Coverage must remain at or above 80% for the API application and domain together and for each of the dispatcher and reconciler application packages.
+
+Integration runs in Docker Compose with PostgreSQL, Redis and AWS Emulator. It exercises the HTTP, PSP and SQS contracts end to end and verifies RDS IAM on the emulator. Select **Run workflow** and enable `chaos` to also run the seeded 10,000-payout simulation. The simulation runs every Monday at 06:23 UTC from the default branch. Compose jobs upload test transcripts and capture container diagnostics on failure. Cleanup runs after each job.
+
+Reproduce the checks locally with `make lint check-modules coverage test vuln`, `make integration rds-emulator`, and `make demo-chaos`. Workflow and shell validation use `actionlint` and `shellcheck -x deploy/local/*.sh`. The CI workflows run against local infrastructure; the opt-in real RDS test remains a separately configured check.
 
 ## go-engine modules
 
